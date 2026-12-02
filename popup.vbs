@@ -17,8 +17,8 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
 '      Extrai referencias e locais, normaliza nomes e prepara operadores
 '      e expressoes regulares usados pelas regras.
 ' 04 | ObterTag*: resolve as tags SCADA conforme equipamento e subestacao.
-'      04.01 disjuntores; 04.02 potencia/religamento IVP;
-'      04.03 PSD/diferenca angular PGR; 04.04 potencia IRN;
+'      04.01 disjuntores; 04.02 potencia e religamento IVP/BTA;
+'      04.03 PSD PGR/diferenca angular PGR e BTA; 04.04 potencia IRN;
 '      04.05 tensao de barras; 04.06 estado N-1.
 ' 05 | aspJSON
 '      Interpreta as respostas JSON para acesso aos dados do documento.
@@ -28,7 +28,7 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
 ' EDITAR UMA INSTRUCAO JA PREVISTA
 ' 1. Localize a regra no bloco 02, pela ordem abaixo:
 '    02.01 abrir/fechar disjuntor; 02.02 sistema completo/N-1;
-'    02.03 potencia IRN/PGR C1; 02.04 potencia LT PGR C1/C2;
+'    02.03 potencia IRN/PGR C1; 02.04 potencia IVP/PGR e BTA/PGR;
 '    02.05 diferenca angular; 02.06 religamento tripolar;
 '    02.07 PSD dos transformadores; 02.08 comparacao numerica generica.
 ' 2. Para aceitar outra redacao da mesma instrucao, ajuste o padrao de
@@ -41,11 +41,11 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
 '    Operadores do check: 1 >, 2 >=, 3 =, 4 <=, 5 <.
 '    Algumas referencias sao fixas na regra; outras vem da frase capturada.
 ' 4. Para trocar somente a leitura SCADA, edite a funcao do bloco 04:
-'    04.01 ObterTagGPEDisjuntor (IVP/PGR/PGS/SMS e numeros compartilhados);
-'    04.02 ObterTagGPEPotenciaAtiva / ObterTagGPEReligamentoTripolar (IVP);
-'    04.03 ObterTagGPEPSD / ObterTagGPEDiferencaAngular (PGR);
+'    04.01 ObterTagGPEDisjuntor (inclui BTA/PGR e numeros compartilhados);
+'    04.02 ObterTagGPEPotenciaAtiva / ObterTagGPEReligamentoTripolar (IVP/BTA);
+'    04.03 ObterTagGPEPSD (PGR) / ObterTagGPEDiferencaAngular (PGR/BTA);
 '    04.04 ObterTagGPEPotenciaAtivaIRN (IRN);
-'    04.05 ObterTagGPE (tensao de barras IVP/IRN/PGR);
+'    04.05 ObterTagGPE (tensao de barras IVP/IRN/PGR/BTA);
 '    04.06 ObterTagCLCN1 (estado N-1 IVP/IRN/PGR).
 '
 ' ADICIONAR EQUIPAMENTO A UMA INSTRUCAO PREVISTA
@@ -106,7 +106,7 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     Dim oJsonParser, instrucao, resultadoExtracao, contextoOperacional
     Dim textoAutonomia, temCheck, valorReferencia
     Dim comparacoesAutonomia, qualidadesAutonomia, autonomiaIncompleta
-    Dim comparacao, qualidade
+    Dim comparacao, qualidade, condicaoONS
     Const mensagemRecompor = "Sistema pronto para recomposição com autonomia"
     Const mensagemDisponibilizar = "Sistema não apto para recomposição com autonomia"
     Const mensagemInspecao = "Atenção: Nem todos os parâmetros puderam ser verificados. Faça uma análise manual."
@@ -115,6 +115,7 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     comparacoesAutonomia = ""
     qualidadesAutonomia = ""
     autonomiaIncompleta = False
+    Set condicaoONS = NovoRegExp("\bcaso\s+o\s+ONS\s+solicite\b")
 
     ' ------------------------------------------------------------------------
     ' 01.03 | HTTP: consultar o ID do documento
@@ -231,11 +232,11 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
         End If
 
         ' 01.06.c | Conferir a cobertura de todas as instrucoes nao vazias.
-        ' Disjuntores entram na cobertura, mas nao no calculo de autonomia.
+        ' Disjuntores e etapas condicionadas ao ONS entram apenas na cobertura.
         If Trim(instrucao) <> "" Then
             If Not temCheck Then
                 autonomiaIncompleta = True
-            ElseIf resultadoExtracao("tipo") <> "ACAO" Then
+            ElseIf resultadoExtracao("tipo") <> "ACAO" And Not condicaoONS.Test(instrucao) Then
                 comparacao = MontarClausulaAutonomia( _
                     resultadoExtracao, valorReferencia, qualidade)
                 If comparacao = "" Then
@@ -336,7 +337,7 @@ End Function
 
 
 Function MontarClausulaAutonomia(ByVal info, ByVal valorReferencia, ByRef qualidade)
-    Dim tagGPE, medida, operador, valor
+    Dim tagGPE, medida, medidas, operador, valor
 
     MontarClausulaAutonomia = ""
     qualidade = ""
@@ -347,7 +348,18 @@ Function MontarClausulaAutonomia(ByVal info, ByVal valorReferencia, ByRef qualid
     tagGPE = Trim(CStr(info("tag_gpe")))
     If tagGPE = "" Then Exit Function
 
-    ' Potencia ativa usa Abs, mas a qualidade pertence a medida original.
+    ' Tags combinadas com And: valor e qualidade de cada medida.
+    If InStr(tagGPE, " And ") > 0 Then
+        medidas = Split(tagGPE, " And ")
+        valor = "(" & medidas(0) & ".Value And " & medidas(1) & ".Value)"
+        qualidade = "OPCIsGood(" & medidas(0) & ".Quality) And " & _
+            "OPCIsGood(" & medidas(1) & ".Quality)"
+        MontarClausulaAutonomia = "(" & valor & " " & operador & " " & _
+            Replace(CStr(valorReferencia), ",", ".") & ")"
+        Exit Function
+    End If
+
+    ' Quando houver Abs, a qualidade pertence a medida original.
     If Left(tagGPE, 4) = "Abs(" And Right(tagGPE, 1) = ")" Then
         medida = Mid(tagGPE, 5, Len(tagGPE) - 5)
         valor = "Abs(" & medida & ".Value)"
@@ -374,7 +386,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
     ' contextoOperacional e recebido, mas nao e utilizado nesta versao.
 
     Dim info, texto, re, correspondencias
-    Dim operador, circuito, subestacao
+    Dim operador, circuito, subestacao, linha, linhaBTA
 
     ' ------------------------------------------------------------------------
     ' 02.00 | Contrato de retorno: dicionario de dados da instrucao
@@ -403,7 +415,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
         "^\s*(?:(?:solicitar\s+para\s+COPEL\s+GET)\s+)?" & _
         "(fechar|abrir)\s+(?:o\s+)?disjuntor\s+([A-Za-z0-9_-]+)" & _
         "(?:\s+(?:na|da|em)\s+(?:SE\s+)?" & _
-        "(IVP|PGR|PGS|SMS|IRN|IVAIPOR[AÃ]|PONTA\s+GROSSA|IRATI\s+NORTE))?" _
+        "(IVP|PGR|PGS|SMS|IRN|BTA|BATEIAS|IVAIPOR[AÃ]|PONTA\s+GROSSA|IRATI\s+NORTE)\b)?" _
     )
 
     Set correspondencias = re.Execute(texto)
@@ -498,41 +510,43 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
         Exit Function
     End If
 
-    ' Potencia ativa das LTs IVP/PGR.
     ' ------------------------------------------------------------------------
-    ' 02.04 | REGRA 4: potencia ativa LT PGR C1/C2 | IVP
+    ' 02.04 | REGRA 4: potencia ativa IVP/PGR C1/C2 e BTA/PGR C2
     ' ------------------------------------------------------------------------
     Set re = NovoRegExp( _
         "\bfluxo\s+de\s+pot.ncia\s+ativa\b.*?" & _
-        "\bLT\s+PGR\s+C([12])\b" _
+        "\bLT\s+(PGR(?:[\s/–-]+BTA)?|BTA[\s/–-]+PGR)\s+C([12])\b" _
     )
 
     Set correspondencias = re.Execute(texto)
 
     If correspondencias.Count > 0 Then
-        circuito = "C" & correspondencias(0).SubMatches(0)
+        linha = correspondencias(0).SubMatches(0)
+        linhaBTA = InStr(1, linha, "BTA", vbTextCompare) > 0
+        circuito = "C" & correspondencias(0).SubMatches(1)
 
         info("tipo") = "VERIFICACAO_NUMERICA"
         info("medida") = "Potencia ativa"
-        info("equipamento") = "LT PGR " & circuito
+        info("equipamento") = "LT " & linha & " " & circuito
+        If linhaBTA Then info("local") = "SE Bateias"
         info("operador") = ">"
         info("operador_check") = 1
         info("referencia_valor") = "1"
         info("referencia_unidade") = "MW"
-        info("tag_gpe") = ObterTagGPEPotenciaAtiva(circuito)
+        info("tag_gpe") = ObterTagGPEPotenciaAtiva(circuito, linhaBTA)
 
         Set ExtrairInstrucao = info
         Exit Function
     End If
 
     ' ------------------------------------------------------------------------
-    ' 02.05 | REGRA 5: diferenca angular LT / barra BR10BA | PGR
+    ' 02.05 | REGRA 5: diferenca angular LT / barra BR10BA | PGR e BTA
     ' ------------------------------------------------------------------------
     Set re = NovoRegExp( _
         "\bdiferen\S*a\s+angular\b.*?" & _
-        "\bLT\s+PGR\s+C([12])\b.*?" & _
+        "\bLT\s+(PGR(?:[\s/–-]+BTA)?|BTA[\s/–-]+PGR)\s+C([12])\b.*?" & _
         "\bbarra\s+BR10BA\b.*?" & _
-        "\bSE\s+Ponta\s+Grossa\b.*?" & _
+        "\bSE\s+(?:Ponta\s+Grossa|(Bateias|BTA))\b.*?" & _
         "(?:inferior\s+a|menor\s+que)\s*" & _
         "([0-9]+(?:[\.,][0-9]+)?)" _
     )
@@ -540,45 +554,55 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
     Set correspondencias = re.Execute(texto)
 
     If correspondencias.Count > 0 Then
-        circuito = "C" & correspondencias(0).SubMatches(0)
+        linha = correspondencias(0).SubMatches(0)
+        linhaBTA = InStr(1, linha, "BTA", vbTextCompare) > 0
+        circuito = "C" & correspondencias(0).SubMatches(1)
 
         info("tipo") = "VERIFICACAO_NUMERICA"
         info("medida") = "Diferenca angular"
         info("equipamento") = _
-            "LT PGR " & circuito & " / Barra BR10BA"
+            "LT " & linha & " " & circuito & " / Barra BR10BA"
+        subestacao = "PGR"
         info("local") = "SE Ponta Grossa"
+        If correspondencias(0).SubMatches(2) <> "" Then
+            subestacao = "BTA"
+            info("local") = "SE Bateias"
+        End If
         info("operador") = "<"
         info("operador_check") = 5
         info("referencia_valor") = _
-            correspondencias(0).SubMatches(1)
+            correspondencias(0).SubMatches(3)
         info("referencia_unidade") = "graus"
-        info("tag_gpe") = ObterTagGPEDiferencaAngular(circuito)
+        info("tag_gpe") = ObterTagGPEDiferencaAngular(circuito, subestacao, linhaBTA)
 
         Set ExtrairInstrucao = info
         Exit Function
     End If
 
     ' ------------------------------------------------------------------------
-    ' 02.06 | REGRA 6: religamento tripolar LT PGR C1/C2 | IVP
+    ' 02.06 | REGRA 6: religamento tripolar LT PGR C1/C2 (IVP) ou BTA/PGR C2 (BTA)
     ' ------------------------------------------------------------------------
     Set re = NovoRegExp( _
         "\bhabilitar\s+o\s+religamento\s+tripolar\b.*?" & _
-        "\bLT\s+PGR\s+C([12])\b" _
+        "\bLT\s+(PGR(?:[\s/–-]+BTA)?|BTA[\s/–-]+PGR)\s+C([12])\b" _
     )
 
     Set correspondencias = re.Execute(texto)
 
     If correspondencias.Count > 0 Then
-        circuito = "C" & correspondencias(0).SubMatches(0)
+        linha = correspondencias(0).SubMatches(0)
+        linhaBTA = InStr(1, linha, "BTA", vbTextCompare) > 0
+        circuito = "C" & correspondencias(0).SubMatches(1)
 
         info("tipo") = "VERIFICACAO_DE_ESTADO"
+        If linhaBTA Then info("local") = "SE Bateias"
         info("medida") = "Religamento tripolar"
-        info("equipamento") = "LT PGR " & circuito
+        info("equipamento") = "LT " & linha & " " & circuito
         info("operador") = "="
         info("operador_check") = 3
         info("referencia_valor") = "1"
         info("referencia_estado") = "Habilitado"
-        info("tag_gpe") = ObterTagGPEReligamentoTripolar(circuito)
+        info("tag_gpe") = ObterTagGPEReligamentoTripolar(circuito, linhaBTA)
 
         Set ExtrairInstrucao = info
         Exit Function
@@ -748,6 +772,9 @@ Function NormalizarSiglaSubestacao(ByVal subestacao)
 
         Case "IRN", "IRATI NORTE"
             NormalizarSiglaSubestacao = "IRN"
+
+        Case "BTA", "BATEIAS"
+            NormalizarSiglaSubestacao = "BTA"
 
         Case Else
             NormalizarSiglaSubestacao = ""
@@ -931,7 +958,57 @@ Function ObterTagGPEDisjuntor(ByVal numeroDisjuntor, ByVal subestacao)
                     "GPE.PGR.PGR.TF_02.DJ762.Measurements.PosicaoDisjuntor"
             End If
 
-        ' 04.01.h | Numero nao mapeado
+        ' 04.01.h | LT BTA/PGR: exigir a SE correspondente
+
+        Case "1022"
+            If subestacao = "PGR" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.PGR.PGR.LT_BTA_C1.DJ1022.Measurements.PosicaoDisjuntor"
+            End If
+
+        Case "1020"
+            If subestacao = "PGR" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.PGR.PGR.DJC_01.DJ1020.Measurements.PosicaoDisjuntor"
+            End If
+
+        Case "1042"
+            If subestacao = "PGR" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.PGR.PGR.LT_BTA_C2.DJ1042.Measurements.PosicaoDisjuntor"
+            End If
+
+        Case "1040"
+            If subestacao = "PGR" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.PGR.PGR.DJC_02.DJ1040.Measurements.PosicaoDisjuntor"
+            End If
+
+        Case "52-216"
+            If subestacao = "BTA" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.BTA.BTA.LT_PGR_C1.DJ52_216.Measurements.PosicaoDisjuntor"
+            End If
+
+        Case "52-220"
+            If subestacao = "BTA" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.BTA.BTA.DJC_01.DJ52_220.Measurements.PosicaoDisjuntor"
+            End If
+
+        Case "52-224"
+            If subestacao = "BTA" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.BTA.BTA.LT_PGR_C2.DJ52_224.Measurements.PosicaoDisjuntor"
+            End If
+
+        Case "52-228"
+            If subestacao = "BTA" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.BTA.BTA.DJC_02.DJ52_228.Measurements.PosicaoDisjuntor"
+            End If
+
+        ' 04.01.i | Numero nao mapeado
 
         Case Else
             ObterTagGPEDisjuntor = ""
@@ -940,11 +1017,22 @@ End Function
 
 
 ' ============================================================================
-' 04.02 | LEITURAS: SE IVP
-' Potencia ativa e religamento tripolar.
+' 04.02 | LEITURAS: POTENCIA ATIVA E RELIGAMENTO TRIPOLAR (IVP/BTA)
 ' ============================================================================
 
-Function ObterTagGPEPotenciaAtiva(ByVal circuito)
+Function ObterTagGPEPotenciaAtiva(ByVal circuito, ByVal linhaBTA)
+
+    If linhaBTA Then
+        ObterTagGPEPotenciaAtiva = ""
+        If circuito = "C1" Then
+            ObterTagGPEPotenciaAtiva = _
+                "Abs(GPE.BTA.BTA.LT_PGR_C1.SC_MED.Measurements.P)"
+        ElseIf circuito = "C2" Then
+            ObterTagGPEPotenciaAtiva = _
+                "Abs(GPE.BTA.BTA.LT_PGR_C2.SC_MED.Measurements.P)"
+        End If
+        Exit Function
+    End If
 
     Select Case UCase(Trim(circuito))
         Case "C1"
@@ -960,7 +1048,24 @@ Function ObterTagGPEPotenciaAtiva(ByVal circuito)
     End Select
 End Function
 
-Function ObterTagGPEReligamentoTripolar(ByVal circuito)
+Function ObterTagGPEReligamentoTripolar(ByVal circuito, ByVal linhaBTA)
+
+    If linhaBTA Then
+        If circuito = "C1" Then
+            ObterTagGPEReligamentoTripolar = _
+                "GPE.BTA.BTA.LT_PGR_C1.PT_UCD.Protections.[79].Measurements.HB" & _
+                " And " & _
+                "GPE.PGR.PGR.LT_BTA_C1.PT_UCD.Protections.[79].Measurements.HB"
+        ElseIf circuito = "C2" Then
+            ObterTagGPEReligamentoTripolar = _
+                "GPE.BTA.BTA.LT_PGR_C2.PT_UCD.Protections.[79].Measurements.HB" & _
+                " And " & _
+                "GPE.PGR.PGR.LT_BTA_C2.PT_UCD.Protections.[79].Measurements.HB"
+        Else
+            ObterTagGPEReligamentoTripolar = ""
+        End If
+        Exit Function
+    End If
 
     Select Case UCase(Trim(circuito))
         Case "C1"
@@ -978,8 +1083,7 @@ End Function
 
 
 ' ============================================================================
-' 04.03 | LEITURAS: SE PGR
-' PSD de transformadores e diferenca angular.
+' 04.03 | LEITURAS: PSD (PGR) E DIFERENCA ANGULAR (PGR/BTA)
 ' ============================================================================
 
 Function ObterTagGPEPSD(ByVal numeroTransformador)
@@ -1002,7 +1106,21 @@ Function ObterTagGPEPSD(ByVal numeroTransformador)
     End Select
 End Function
 
-Function ObterTagGPEDiferencaAngular(ByVal circuito)
+Function ObterTagGPEDiferencaAngular(ByVal circuito, ByVal subestacao, ByVal linhaBTA)
+
+    ObterTagGPEDiferencaAngular = ""
+    If linhaBTA Then
+        If subestacao = "BTA" And circuito = "C1" Then
+            ObterTagGPEDiferencaAngular = _
+                "Abs(GPE.BTA.BTA.LT_PGR_C1.SC_MED.Measurements.SC_MED_DIF_ANG)"
+        ElseIf subestacao = "BTA" And circuito = "C2" Then
+            ObterTagGPEDiferencaAngular = _
+                "Abs(GPE.BTA.BTA.LT_PGR_C2.SC_MED.Measurements.SC_MED_DIF_ANG)"
+        End If
+        Exit Function
+    End If
+
+    If subestacao <> "PGR" Then Exit Function
 
     Select Case UCase(Trim(circuito))
         Case "C1"
@@ -1037,7 +1155,7 @@ End Function
 
 ' ============================================================================
 ' 04.05 | LEITURAS COMPARTILHADAS: TENSAO
-' Subgrupos internos na ordem original: IVP, IRN, PGR.
+' Subgrupos internos: IVP, IRN, PGR, BTA.
 ' ============================================================================
 
 Function ObterTagGPE(ByVal equipamento, ByVal local, ByVal valorNominal)
@@ -1104,6 +1222,21 @@ Function ObterTagGPE(ByVal equipamento, ByVal local, ByVal valorNominal)
                 ObterTagGPE = ""
         End Select
 
+        Exit Function
+    End If
+
+    ' 04.05.d | BTA: barras BR10BA/BR10BB
+    If UCase(Trim(local)) = "SE BATEIAS" Or UCase(Trim(local)) = "SE BTA" Then
+        Select Case UCase(Trim(equipamento))
+            Case "BARRA BR10BA"
+                ObterTagGPE = "GPE.BTA.BTA.BR10BA.Terminal1.V_FBC"
+
+            Case "BARRA BR10BB"
+                ObterTagGPE = "GPE.BTA.BTA.BR10BB.Terminal1.V_FBC"
+
+            Case Else
+                ObterTagGPE = ""
+        End Select
         Exit Function
     End If
 
