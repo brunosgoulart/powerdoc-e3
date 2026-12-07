@@ -107,9 +107,9 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     Dim textoAutonomia, temCheck, valorReferencia
     Dim comparacoesAutonomia, qualidadesAutonomia, autonomiaIncompleta
     Dim comparacao, qualidade, condicaoONS
-    Const mensagemRecompor = "Sistema pronto para recomposição com autonomia"
-    Const mensagemDisponibilizar = "Sistema não apto para recomposição com autonomia"
-    Const mensagemInspecao = "Atenção: Nem todos os parâmetros puderam ser verificados. Faça uma análise manual."
+    Const mensagemRecompor = "Sistema pronto para recomposição"
+    Const mensagemDisponibilizar = "Sistema não apto para recomposição"
+    Const mensagemInspecao = "Atenção: verifique os parâmetros manualmente"
 
     Set oJsonParser = New aspJSON
     comparacoesAutonomia = ""
@@ -256,6 +256,12 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     ' ------------------------------------------------------------------------
     ' 01.07 | Resumo informativo das condicoes, sem comando de manobra
     ' ------------------------------------------------------------------------
+    Dim corRecompor, corDisponibilizar, corInspecao, condicaoAutonomia
+    ' Ajustar aqui as cores de cada mensagem do resumo.
+    corRecompor = RGB(0, 110, 55)
+    corDisponibilizar = RGB(170, 0, 0)
+    corInspecao = RGB(155, 90, 0)
+
     Set textoAutonomia = scr.AddObject( _
         "Panel.DrawString", _
         True, _
@@ -277,17 +283,21 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     textoAutonomia.TextFont.Size = 9
     textoAutonomia.TextFont.Bold = True
     textoAutonomia.TextFont.Underline = True
-    textoAutonomia.TextColor = RGB(90, 90, 90)
+    textoAutonomia.TextColor = corDisponibilizar
     textoAutonomia.BringToFront()
 
     ' Se faltar um check, nao vincular o texto a uma conclusao parcial.
     If autonomiaIncompleta Then
         textoAutonomia.Value = mensagemInspecao
-        textoAutonomia.TextColor = RGB(192, 32, 0)
+        textoAutonomia.TextColor = corInspecao
     ElseIf comparacoesAutonomia <> "" Then
+        condicaoAutonomia = qualidadesAutonomia & " And " & comparacoesAutonomia
         textoAutonomia.Links.CreateLink "Value", _
-            "IIf(" & qualidadesAutonomia & " And " & comparacoesAutonomia & _
+            "IIf(" & condicaoAutonomia & _
             ", """ & mensagemRecompor & """, """ & mensagemDisponibilizar & """)", 0
+        textoAutonomia.Links.CreateLink "TextColor", _
+            "IIf(" & condicaoAutonomia & ", " & CStr(corRecompor) & _
+            ", " & CStr(corDisponibilizar) & ")", 0
     End If
 
     ' ------------------------------------------------------------------------
@@ -1531,5 +1541,5 @@ End Class
 ' O trecho original terminava em Sub Vazia(), sem End Sub.
 ' ============================================================================
 
-Sub Vazia()
+Sub Vazia()	
 End Sub
