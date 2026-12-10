@@ -19,7 +19,7 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
 ' 04 | ObterTag*: resolve as tags SCADA conforme equipamento e subestacao.
 '      04.01 disjuntores; 04.02 potencia e religamento IVP/BTA;
 '      04.03 PSD PGR/diferenca angular PGR e BTA; 04.04 potencia IRN;
-'      04.05 tensao de barras; 04.06 estado N-1.
+'      04.05 tensao de barras; 04.06 estado N-1; 04.07 posicao de TAP.
 ' 05 | aspJSON
 '      Interpreta as respostas JSON para acesso aos dados do documento.
 ' 06 | Vazia
@@ -30,7 +30,8 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
 '    02.01 abrir/fechar disjuntor; 02.02 sistema completo/N-1;
 '    02.03 potencia IRN/PGR C1; 02.04 potencia IVP/PGR e BTA/PGR;
 '    02.05 diferenca angular; 02.06 religamento tripolar;
-'    02.07 PSD dos transformadores; 02.08 comparacao numerica generica.
+'    02.07 PSD dos transformadores; 02.08 faixa e igualdade de TAP;
+'    02.09 comparacao numerica generica.
 ' 2. Para aceitar outra redacao da mesma instrucao, ajuste o padrao de
 '    NovoRegExp da regra. Preserve a ordem dos grupos capturados: cada
 '    SubMatches(n) e usado para identificar equipamento, SE ou referencia.
@@ -40,13 +41,17 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
 '    referencia_unidade, referencia_estado e operador_check na regra.
 '    Operadores do check: 1 >, 2 >=, 3 =, 4 <=, 5 <.
 '    Algumas referencias sao fixas na regra; outras vem da frase capturada.
+'    EXCECAO GLOBAL: toda instrucao "fluxo de potencia ativa" usa sempre
+'    potencia > 1 MW, definido somente em DefinirCriterioPotenciaAtiva.
+'    Novas regras de fluxo devem chamar essa rotina, sem repetir o criterio.
 ' 4. Para trocar somente a leitura SCADA, edite a funcao do bloco 04:
 '    04.01 ObterTagGPEDisjuntor (inclui BTA/PGR e numeros compartilhados);
 '    04.02 ObterTagGPEPotenciaAtiva / ObterTagGPEReligamentoTripolar (IVP/BTA);
 '    04.03 ObterTagGPEPSD (PGR) / ObterTagGPEDiferencaAngular (PGR/BTA);
 '    04.04 ObterTagGPEPotenciaAtivaIRN (IRN);
 '    04.05 ObterTagGPE (tensao de barras IVP/IRN/PGR/BTA);
-'    04.06 ObterTagCLCN1 (estado N-1 IVP/IRN/PGR).
+'    04.06 ObterTagCLCN1 (estado N-1 IVP/IRN/PGR);
+'    04.07 ObterTagGPETAP (posicao do TAP por SE e transformador).
 '
 ' ADICIONAR EQUIPAMENTO A UMA INSTRUCAO PREVISTA
 ' Reutilize a regra existente e amplie seus equipamentos/circuitos aceitos,
@@ -91,6 +96,8 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     ' ------------------------------------------------------------------------
     ' 01.01 | Disparo e validacoes iniciais
     ' ------------------------------------------------------------------------
+    Dim inicioExecucao
+    inicioExecucao = Timer
     If Not F_B_Config Then Exit Sub
     F_B_Config = False
 
@@ -103,14 +110,16 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     Set margem = scr.Item("dwr_9")
     Set cabecalho = Item("dwr_8")
 
-    Dim oJsonParser, instrucao, resultadoExtracao, contextoOperacional
-    Dim textoAutonomia, temCheck, valorReferencia
+    Dim oJsonParser, instrucao, resultadoExtracao
+    Dim textoAutonomia, temCheck, valorReferencia, origemCheck
+    Dim condicaoVisibilidade, condicaoFechado
     Dim comparacoesAutonomia, qualidadesAutonomia, autonomiaIncompleta
-    Dim comparacao, qualidade, condicaoONS
-    Const mensagemRecompor = "Sistema pronto para recomposição"
+    Dim comparacao, qualidade, condicaoONS, subestacaoTela
+    Const mensagemRecompor = "Sistema apto para recomposição"
     Const mensagemDisponibilizar = "Sistema não apto para recomposição"
     Const mensagemInspecao = "Atenção: verifique os parâmetros manualmente"
 
+    subestacaoTela = ObterSubestacaoTela(scr)
     Set oJsonParser = New aspJSON
     comparacoesAutonomia = ""
     qualidadesAutonomia = ""
@@ -162,17 +171,16 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     oJsonParser.LoadJSONString aj_XmlHttp.responseText
 
     ' ------------------------------------------------------------------------
-    ' 01.05 | Preparar linhas e contexto operacional
+    ' 01.05 | Preparar linhas do documento
     ' ------------------------------------------------------------------------
     rows = oJsonParser.data("rows").Count
-    contextoOperacional = CStr(Item("titulo").P_S_TXT)
 
     ' ------------------------------------------------------------------------
     ' 01.06 | Percorrer instrucoes: interpretar, exibir e vincular check
     ' ------------------------------------------------------------------------
     For i = 0 To rows - 1
         instrucao = CStr(oJsonParser.data("rows").Item(i).Item(1))
-        Set resultadoExtracao = ExtrairInstrucao(instrucao, contextoOperacional)
+        Set resultadoExtracao = ExtrairInstrucao(instrucao, CStr(DocID), subestacaoTela)
 
         ' 01.06.a | Texto da instrucao
         Set texto = scr.AddObject( _
@@ -215,6 +223,7 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
                 "check00" _
             )
 
+            check.Visible = False
             check.param_LogicalOperator = _
                 CInt(resultadoExtracao("operador_check"))
 
@@ -222,12 +231,37 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
             ' Centralizar o icone pela altura real na mesma faixa do texto.
             check.Y = texto.Y + (texto.Height - check.Height) / 2
             check.param_PowerDoc = valorReferencia
+            origemCheck = CStr(resultadoExtracao("tag_gpe"))
 
-            temCheck = VincularMedicaoCheck(check, CStr(resultadoExtracao("tag_gpe")))
+            comparacao = MontarClausulaAutonomia(resultadoExtracao, valorReferencia, qualidade)
+            condicaoVisibilidade = qualidade
+
+            If resultadoExtracao("tipo") = "VERIFICACAO_FAIXA_TAP" Or _
+               resultadoExtracao("tipo") = "VERIFICACAO_IGUALDADE_TAP" Then
+                origemCheck = "IIf(" & comparacao & ", 1, 0)"
+                check.param_PowerDoc = 1
+            End If
+
+            ' Varios transformadores: o check le a menor potencia e usa "Potencia > 1".
+            If resultadoExtracao("tipo") = "VERIFICACAO_POTENCIA_MULTI" Then
+                origemCheck = MontarMenorPotencia(origemCheck)
+            End If
+
+            ' Para disjuntores, o icone indica posicao fechada, nao a execucao da manobra.
+            If resultadoExtracao("tipo") = "ACAO" Then
+                condicaoFechado = "(" & origemCheck & ".Value = 1)"
+                origemCheck = "IIf(" & condicaoFechado & ", 1, 0)"
+                check.param_PowerDoc = 1
+                condicaoVisibilidade = qualidade & " And " & condicaoFechado
+            End If
+
+            temCheck = False
+            If comparacao <> "" And qualidade <> "" Then
+                temCheck = VincularMedicaoCheck(check, origemCheck)
+                If temCheck Then temCheck = VincularVisibilidadeCheck(check, condicaoVisibilidade)
+            End If
             If temCheck Then
                 check.BringToFront()
-            Else
-                check.Visible = False
             End If
         End If
 
@@ -237,18 +271,12 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
             If Not temCheck Then
                 autonomiaIncompleta = True
             ElseIf resultadoExtracao("tipo") <> "ACAO" And Not condicaoONS.Test(instrucao) Then
-                comparacao = MontarClausulaAutonomia( _
-                    resultadoExtracao, valorReferencia, qualidade)
-                If comparacao = "" Then
-                    autonomiaIncompleta = True
-                Else
-                    If comparacoesAutonomia <> "" Then
-                        comparacoesAutonomia = comparacoesAutonomia & " And "
-                        qualidadesAutonomia = qualidadesAutonomia & " And "
-                    End If
-                    comparacoesAutonomia = comparacoesAutonomia & comparacao
-                    qualidadesAutonomia = qualidadesAutonomia & qualidade
+                If comparacoesAutonomia <> "" Then
+                    comparacoesAutonomia = comparacoesAutonomia & " And "
+                    qualidadesAutonomia = qualidadesAutonomia & " And "
                 End If
+                comparacoesAutonomia = comparacoesAutonomia & comparacao
+                qualidadesAutonomia = qualidadesAutonomia & qualidade
             End If
         End If
     Next
@@ -258,9 +286,9 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     ' ------------------------------------------------------------------------
     Dim corRecompor, corDisponibilizar, corInspecao, condicaoAutonomia
     ' Ajustar aqui as cores de cada mensagem do resumo.
-    corRecompor = RGB(0, 110, 55)
+    corRecompor = RGB(0, 128, 0)
     corDisponibilizar = RGB(170, 0, 0)
-    corInspecao = RGB(155, 90, 0)
+    corInspecao = RGB(170, 0, 0)
 
     Set textoAutonomia = scr.AddObject( _
         "Panel.DrawString", _
@@ -333,7 +361,52 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
     Item("titulo").Links.RemoveLink "P_S_TXT"
     Item("titulo").Links.CreateLink "P_S_TXT", "Parent.P_S_Titulo"
     Item("data").P_S_TXT = auxTxt
+
+    MostrarTempoExecucao scr, inicioExecucao
 End Sub
+
+
+Sub MostrarTempoExecucao(ByVal tela, ByVal inicioExecucao)
+    Dim duracao
+
+    Set duracao = tela.AddObject("Panel.DrawString", True, "tempoExecucao00")
+    duracao.X = 900
+    duracao.Y = tela.Height - 700
+    duracao.Width = tela.Width - 1800
+    duracao.Height = 550
+    duracao.StretchText = False
+    duracao.VertTextAlignment = 1
+    duracao.TextFont.Name = "Arial"
+    duracao.TextFont.Size = 8
+    duracao.TextColor = RGB(90, 90, 90)
+    duracao.BringToFront()
+    duracao.Value = "Tempo total: " & TempoDecorridoMs(inicioExecucao, Timer) & " ms"
+End Sub
+
+
+Function TempoDecorridoMs(ByVal inicio, ByVal fim)
+    Dim segundos
+    segundos = CDbl(fim) - CDbl(inicio)
+    If segundos < 0 Then segundos = segundos + 86400
+    TempoDecorridoMs = CLng(segundos * 1000)
+End Function
+
+
+Function MontarMenorPotencia(ByVal tagsAbs)
+    Dim medidas, medida, atual, proxima
+
+    atual = ""
+    medidas = Split(tagsAbs, " And ")
+    For Each medida In medidas
+        proxima = "Abs(" & Mid(medida, 5, Len(medida) - 5) & ".Value)"
+        If atual = "" Then
+            atual = proxima
+        Else
+            atual = "IIf(" & atual & " < " & proxima & ", " & atual & ", " & proxima & ")"
+        End If
+    Next
+    MontarMenorPotencia = atual
+End Function
 
 
 Function VincularMedicaoCheck(ByVal check, ByVal origem)
@@ -343,6 +416,24 @@ Function VincularMedicaoCheck(ByVal check, ByVal origem)
     Set vinculo = check.Links.CreateLink("scada_Measurement", origem, 0)
     VincularMedicaoCheck = Not (vinculo Is Nothing)
     On Error GoTo 0
+End Function
+
+
+Function VincularVisibilidadeCheck(ByVal check, ByVal condicao)
+    Dim vinculo
+    On Error Resume Next
+    Set vinculo = Nothing
+    Set vinculo = check.Links.CreateLink("Visible", condicao, 0)
+    VincularVisibilidadeCheck = Not (vinculo Is Nothing)
+    On Error GoTo 0
+End Function
+
+
+Function MontarFaixaTAP(ByVal info)
+    Dim valor
+    valor = info("tag_gpe") & ".Value"
+    MontarFaixaTAP = "(" & valor & " >= " & info("referencia_valor") & _
+        " And " & valor & " <= " & info("referencia_maxima") & ")"
 End Function
 
 
@@ -357,6 +448,50 @@ Function MontarClausulaAutonomia(ByVal info, ByVal valorReferencia, ByRef qualid
 
     tagGPE = Trim(CStr(info("tag_gpe")))
     If tagGPE = "" Then Exit Function
+
+    If info("tipo") = "VERIFICACAO_FAIXA_TAP" Then
+        qualidade = "OPCIsGood(" & tagGPE & ".Quality)"
+        MontarClausulaAutonomia = MontarFaixaTAP(info)
+        Exit Function
+    End If
+
+    If info("tipo") = "VERIFICACAO_IGUALDADE_TAP" Then
+        medidas = Split(info("tag_gpe_secundaria"), " And ")
+        If info("tag_gpe_secundaria") = "" Then Exit Function
+        qualidade = "OPCIsGood(" & tagGPE & ".Quality)"
+        valor = ""
+        For Each medida In medidas
+            If medida = "" Or medida = tagGPE Then
+                qualidade = ""
+                Exit Function
+            End If
+            qualidade = qualidade & " And OPCIsGood(" & medida & ".Quality)"
+            If valor <> "" Then valor = valor & " And "
+            valor = valor & tagGPE & ".Value = " & medida & ".Value"
+        Next
+        MontarClausulaAutonomia = "(" & valor & ")"
+        Exit Function
+    End If
+
+    ' Varios transformadores: cada medida precisa atender ao criterio.
+    If info("tipo") = "VERIFICACAO_POTENCIA_MULTI" Then
+        medidas = Split(tagGPE, " And ")
+        valor = ""
+        For Each medida In medidas
+            If Left(medida, 4) <> "Abs(" Or Right(medida, 1) <> ")" Then
+                qualidade = ""
+                MontarClausulaAutonomia = ""
+                Exit Function
+            End If
+            If qualidade <> "" Then qualidade = qualidade & " And "
+            If valor <> "" Then valor = valor & " And "
+            qualidade = qualidade & "OPCIsGood(" & Mid(medida, 5, Len(medida) - 5) & ".Quality)"
+            valor = valor & "(Abs(" & Mid(medida, 5, Len(medida) - 5) & ".Value) " & operador & " " & _
+                Replace(CStr(valorReferencia), ",", ".") & ")"
+        Next
+        MontarClausulaAutonomia = "(" & valor & ")"
+        Exit Function
+    End If
 
     ' Tags combinadas com And: valor e qualidade de cada medida.
     If InStr(tagGPE, " And ") > 0 Then
@@ -389,14 +524,18 @@ End Function
 ' Manter a prioridade e os pontos de retorno.
 ' ============================================================================
 
-Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
+Function ExtrairInstrucao(ByVal frase, ByVal docIdPowerDoc, ByVal subestacaoTela)
 
     ' A prioridade das regras e parte do comportamento. Nao reagrupar por SE.
     ' A regra N-1 so retorna se encontrar tag; caso contrario, o fluxo continua.
-    ' contextoOperacional e recebido, mas nao e utilizado nesta versao.
 
     Dim info, texto, re, correspondencias
-    Dim operador, circuito, subestacao, linha, linhaBTA
+    Dim operador, circuito, subestacao, linha, linhaBTA, tagTAP1, tagTAP2
+    Dim subestacaoDocumento, subestacaoLocal
+    Dim numeroTAP3, tagTAP3, numeroFluxo2, tagFluxo2
+
+    subestacaoDocumento = ObterSubestacaoDocumento(docIdPowerDoc)
+    subestacaoLocal = ResolverSubestacaoLocal(subestacaoTela, subestacaoDocumento)
 
     ' ------------------------------------------------------------------------
     ' 02.00 | Contrato de retorno: dicionario de dados da instrucao
@@ -409,11 +548,13 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
     info.Add "local", ""
     info.Add "operador", ""
     info.Add "referencia_valor", ""
+    info.Add "referencia_maxima", ""
     info.Add "referencia_unidade", ""
     info.Add "referencia_estado", ""
     info.Add "acao", ""
     info.Add "valor_nominal", ""
     info.Add "tag_gpe", ""
+    info.Add "tag_gpe_secundaria", ""
     info.Add "operador_check", 0
 
     texto = Trim(frase)
@@ -425,7 +566,8 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
         "^\s*(?:(?:solicitar\s+para\s+COPEL\s+GET)\s+)?" & _
         "(fechar|abrir)\s+(?:o\s+)?disjuntor\s+([A-Za-z0-9_-]+)" & _
         "(?:\s+(?:na|da|em)\s+(?:SE\s+)?" & _
-        "(IVP|PGR|PGS|SMS|IRN|BTA|BATEIAS|IVAIPOR[AÃ]|PONTA\s+GROSSA|IRATI\s+NORTE)\b)?" _
+        "(IVP|PGR|PGS|SMS|IRN|BTA|CRN|GUO|BATEIAS|IVAIPOR[AÃ]|PONTA\s+GROSSA|IRATI\s+NORTE|CASTRO\s+NORTE|GUARAPUAVA\s+OESTE|" & _
+        "UVN|UNI[ÃA]O\s+(?:DA|DE)\s+VIT[ÓO]RIA(?:\s+NORTE)?)\b)?" _
     )
 
     Set correspondencias = re.Execute(texto)
@@ -451,10 +593,18 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
             info("referencia_estado") = "Aberto"
         End If
 
-        info("tag_gpe") = ObterTagGPEDisjuntor( _
-            correspondencias(0).SubMatches(1), _
-            subestacao _
-        )
+        If subestacao = "" And (subestacaoTela = "UVN" Or subestacaoDocumento = "UVN" Or _
+            subestacaoTela = "IRN" Or subestacaoDocumento = "IRN" Or _
+            subestacaoTela = "CRN" Or subestacaoDocumento = "CRN" Or _
+            subestacaoTela = "GUO" Or subestacaoDocumento = "GUO") Then
+            If subestacaoLocal <> "" Then
+                info("local") = "SE " & subestacaoLocal
+                info("tag_gpe") = ObterTagGPEDisjuntor(correspondencias(0).SubMatches(1), subestacaoLocal)
+            End If
+        Else
+            If subestacao <> "" Then info("local") = "SE " & subestacao
+            info("tag_gpe") = ObterTagGPEDisjuntor(correspondencias(0).SubMatches(1), subestacao)
+        End If
 
         Set ExtrairInstrucao = info
         Exit Function
@@ -510,10 +660,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
         info("medida") = "Potencia ativa"
         info("equipamento") = "LT IRN/PGR C1"
         info("local") = "SE Irati Norte"
-        info("operador") = ">"
-        info("operador_check") = 1
-        info("referencia_valor") = "1"
-        info("referencia_unidade") = "MW"
+        DefinirCriterioPotenciaAtiva info
         info("tag_gpe") = ObterTagGPEPotenciaAtivaIRN("C1")
 
         Set ExtrairInstrucao = info
@@ -539,10 +686,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
         info("medida") = "Potencia ativa"
         info("equipamento") = "LT " & linha & " " & circuito
         If linhaBTA Then info("local") = "SE Bateias"
-        info("operador") = ">"
-        info("operador_check") = 1
-        info("referencia_valor") = "1"
-        info("referencia_unidade") = "MW"
+        DefinirCriterioPotenciaAtiva info
         info("tag_gpe") = ObterTagGPEPotenciaAtiva(circuito, linhaBTA)
 
         Set ExtrairInstrucao = info
@@ -619,7 +763,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
     End If
 
     ' ------------------------------------------------------------------------
-    ' 02.07 | REGRA 7: PSD dos transformadores 1 a 3 | PGR
+    ' 02.07 | REGRA 7: PSD dos transformadores 1 a 3 por SE
     ' ------------------------------------------------------------------------
     Set re = NovoRegExp( _
         "\bPSD\s+Habilitado\b.*?" & _
@@ -633,20 +777,146 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
         info("medida") = "PSD"
         info("equipamento") = _
             "Transformador " & correspondencias(0).SubMatches(0)
-        info("local") = "SE Ponta Grossa"
+        If subestacaoLocal <> "" Then info("local") = "SE " & subestacaoLocal
         info("operador") = "="
         info("operador_check") = 3
         info("referencia_valor") = "1"
         info("referencia_estado") = "Habilitado"
         info("tag_gpe") = _
-            ObterTagGPEPSD(correspondencias(0).SubMatches(0))
+            ObterTagGPEPSD(correspondencias(0).SubMatches(0), subestacaoLocal)
 
         Set ExtrairInstrucao = info
         Exit Function
     End If
 
     ' ------------------------------------------------------------------------
-    ' 02.08 | REGRA 8: comparacao numerica generica (por ultimo)
+    ' 02.08 | REGRA 8: faixa inclusiva e igualdade de TAP
+    ' ------------------------------------------------------------------------
+    Set re = NovoRegExp( _
+        "^verificar\s+o\s+TAP\s+do\s+transformador\s+(\d{1,2})\s+" & _
+        "entre\s+(?:a\s+posi..o\s+)?(\d{1,4})\s+e\s+(\d{1,4})\s*\.?$" _
+    )
+    Set correspondencias = re.Execute(texto)
+
+    If correspondencias.Count > 0 Then
+        info("tipo") = "VERIFICACAO_FAIXA_TAP"
+        info("medida") = "Posicao do TAP"
+        info("equipamento") = "Transformador " & correspondencias(0).SubMatches(0)
+        info("referencia_valor") = CStr(CLng(correspondencias(0).SubMatches(1)))
+        info("referencia_maxima") = CStr(CLng(correspondencias(0).SubMatches(2)))
+
+        If CLng(info("referencia_valor")) <= CLng(info("referencia_maxima")) Then
+            info("operador") = "="
+            info("operador_check") = CodigoOperadorPowerDoc("=")
+            info("tag_gpe") = ObterTagGPETAP( _
+                correspondencias(0).SubMatches(0), subestacaoLocal)
+        End If
+
+        Set ExtrairInstrucao = info
+        Exit Function
+    End If
+
+    Set re = NovoRegExp( _
+        "^equalizar\s+a\s+tens.o\s+do\s+transformador\s+(\d{1,2})\s+" & _
+        "com\s+o\s+transformador\s+(\d{1,2})\b.*?" & _
+        "\bcomuta..o\s+de\s+TAP['’]?s?\s*\.?$" _
+    )
+    Set correspondencias = re.Execute(texto)
+
+    If correspondencias.Count = 0 Then
+        Set re = NovoRegExp( _
+            "^verificar\s+se\s+a\s+posi..o\s+do\s+TAP\s+do\s+transformador\s+(\d{1,2})\s+" & _
+            ".\s+igual\s+[aà]\s+do\s+transformador\s+(\d{1,2})\s*\.?$" _
+        )
+        Set correspondencias = re.Execute(texto)
+    End If
+
+    If correspondencias.Count = 0 Then
+        Set re = NovoRegExp( _
+            "^equalizar\s+o\s+TAP\s+do\s+transformador\s+(\d{1,2})\s+" & _
+            "com\s+os?\s+transformador(?:es)?\s+(\d{1,2})(?:\s*(?:,|e)\s*(\d{1,2}))?(?:\s+[\s\S]*|\.{1,3})?$" _
+        )
+        Set correspondencias = re.Execute(texto)
+    End If
+
+    If correspondencias.Count > 0 Then
+        ' Todas as redacoes de equalizacao comparam somente os TAPs.
+        ' O terceiro transformador existe so na redacao "com os Transformadores X e Y".
+        numeroTAP3 = ""
+        If correspondencias(0).SubMatches.Count > 2 Then numeroTAP3 = correspondencias(0).SubMatches(2)
+
+        info("tipo") = "VERIFICACAO_IGUALDADE_TAP"
+        info("medida") = "Igualdade de posicao dos TAPs"
+        info("equipamento") = "Transformadores " & correspondencias(0).SubMatches(0) & _
+            " e " & correspondencias(0).SubMatches(1)
+        If numeroTAP3 <> "" Then info("equipamento") = info("equipamento") & " e " & numeroTAP3
+
+        tagTAP1 = ObterTagGPETAP(correspondencias(0).SubMatches(0), subestacaoLocal)
+        tagTAP2 = ObterTagGPETAP(correspondencias(0).SubMatches(1), subestacaoLocal)
+        tagTAP3 = ""
+        If numeroTAP3 <> "" Then tagTAP3 = ObterTagGPETAP(numeroTAP3, subestacaoLocal)
+
+        If tagTAP1 <> "" And tagTAP2 <> "" And tagTAP1 <> tagTAP2 And _
+           (numeroTAP3 = "" Or (tagTAP3 <> "" And tagTAP3 <> tagTAP1 And tagTAP3 <> tagTAP2)) Then
+            info("tag_gpe") = tagTAP1
+            info("tag_gpe_secundaria") = tagTAP2
+            If numeroTAP3 <> "" Then info("tag_gpe_secundaria") = tagTAP2 & " And " & tagTAP3
+            info("operador") = "="
+            info("operador_check") = CodigoOperadorPowerDoc("=")
+            info("referencia_valor") = "1"
+        End If
+
+        Set ExtrairInstrucao = info
+        Exit Function
+    End If
+
+    If subestacaoLocal = "IRN" Or subestacaoLocal = "UVN" Or subestacaoLocal = "CRN" Or _
+       subestacaoLocal = "GUO" Or subestacaoLocal = "PGR" Then
+        Set re = NovoRegExp( _
+            "\bfluxo\s+de\s+pot.ncia\s+ativa\s+nos?\s+transformador(?:es)?\s+(0?[1-3])" & _
+            "(?:\s*(?:,|e)\s*(0?[1-3]))?\b" _
+        )
+        Set correspondencias = re.Execute(texto)
+        If correspondencias.Count > 0 Then
+            numeroFluxo2 = correspondencias(0).SubMatches(1)
+            info("tipo") = "VERIFICACAO_NUMERICA"
+            info("medida") = "Potencia ativa"
+            info("equipamento") = "Transformador " & correspondencias(0).SubMatches(0)
+            info("local") = "SE " & subestacaoLocal
+            DefinirCriterioPotenciaAtiva info
+            info("tag_gpe") = ObterTagGPEPotenciaAtivaTransformador( _
+                correspondencias(0).SubMatches(0), subestacaoLocal)
+
+            ' Varios transformadores: todos precisam ter fluxo acima do criterio.
+            If numeroFluxo2 <> "" Then
+                tagFluxo2 = ObterTagGPEPotenciaAtivaTransformador(numeroFluxo2, subestacaoLocal)
+                info("tipo") = "VERIFICACAO_POTENCIA_MULTI"
+                info("equipamento") = "Transformadores " & _
+                    correspondencias(0).SubMatches(0) & " e " & numeroFluxo2
+                If info("tag_gpe") <> "" And tagFluxo2 <> "" And info("tag_gpe") <> tagFluxo2 Then
+                    info("tag_gpe") = info("tag_gpe") & " And " & tagFluxo2
+                Else
+                    info("tag_gpe") = ""
+                End If
+            End If
+            Set ExtrairInstrucao = info
+            Exit Function
+        End If
+    End If
+
+    ' Qualquer outro fluxo de potencia ativa mantem o criterio global (> 1 MW)
+    ' e nao deve cair na comparacao generica; sem tag mapeado, fica sem check.
+    Set re = NovoRegExp("\bfluxo\s+de\s+pot.ncia\s+ativa\b")
+    If re.Execute(texto).Count > 0 Then
+        info("tipo") = "VERIFICACAO_NUMERICA"
+        info("medida") = "Potencia ativa"
+        DefinirCriterioPotenciaAtiva info
+        Set ExtrairInstrucao = info
+        Exit Function
+    End If
+
+    ' ------------------------------------------------------------------------
+    ' 02.09 | REGRA 9: comparacao numerica generica (por ultimo)
     ' ------------------------------------------------------------------------
     operador = ExtrairOperador(texto)
 
@@ -679,7 +949,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal contextoOperacional)
     End If
 
     ' ------------------------------------------------------------------------
-    ' 02.09 | Retorno final: preservar os dados acumulados pelas regras
+    ' 02.10 | Retorno final: preservar os dados acumulados pelas regras
     ' ------------------------------------------------------------------------
     Set ExtrairInstrucao = info
 End Function
@@ -689,6 +959,15 @@ End Function
 ' 03 | EXTRACAO E UTILITARIOS COMPARTILHADOS
 ' Funcoes sem caminhos de tags.
 ' ============================================================================
+
+Sub DefinirCriterioPotenciaAtiva(ByVal info)
+    ' Regra global: todo "fluxo de potencia ativa" significa potencia > 1 MW,
+    ' independentemente do texto da instrucao.
+    info("operador") = ">"
+    info("operador_check") = CodigoOperadorPowerDoc(">")
+    info("referencia_valor") = "1"
+    info("referencia_unidade") = "MW"
+End Sub
 
 Function ExtrairOperador(ByVal texto)
 
@@ -765,9 +1044,65 @@ Sub ExtrairBarraELocal(ByVal texto, ByRef info)
     End If
 End Sub
 
+Function ObterSubestacaoTela(ByVal tela)
+    Dim legenda, resultado
+
+    On Error Resume Next
+    legenda = tela.Caption
+    On Error GoTo 0
+    resultado = ObterSubestacaoLegenda(legenda)
+
+    If resultado = "" Then
+        ' O titulo configurado por SetFrameOptions pode estar no frame.
+        On Error Resume Next
+        legenda = Application.GetFrame("POP.SYS.pop_17_Power_Doc").Caption
+        On Error GoTo 0
+        resultado = ObterSubestacaoLegenda(legenda)
+    End If
+
+    ObterSubestacaoTela = resultado
+End Function
+
+Function ObterSubestacaoLegenda(ByVal legenda)
+    Dim re, correspondencias
+
+    ObterSubestacaoLegenda = ""
+    If IsNull(legenda) Then Exit Function
+    Set re = NovoRegExp("^\s*([A-Z]{3})\s*-\s*SE\s*$")
+    Set correspondencias = re.Execute(CStr(legenda))
+    If correspondencias.Count > 0 Then
+        ObterSubestacaoLegenda = UCase(correspondencias(0).SubMatches(0))
+    Else
+        ObterSubestacaoLegenda = NormalizarSiglaSubestacao(legenda)
+    End If
+End Function
+
+Function ObterSubestacaoDocumento(ByVal docIdPowerDoc)
+    Dim re, correspondencias
+
+    ObterSubestacaoDocumento = ""
+    Set re = NovoRegExp("^IT-OP-([A-Z]{3})-")
+    Set correspondencias = re.Execute(Trim(docIdPowerDoc))
+    If correspondencias.Count > 0 Then
+        ObterSubestacaoDocumento = UCase(correspondencias(0).SubMatches(0))
+    End If
+End Function
+
+Function ResolverSubestacaoLocal(ByVal subestacaoTela, ByVal subestacaoDocumento)
+    ResolverSubestacaoLocal = ""
+    If subestacaoTela = "" Then
+        ResolverSubestacaoLocal = subestacaoDocumento
+    ElseIf subestacaoDocumento = "" Or subestacaoTela = subestacaoDocumento Then
+        ResolverSubestacaoLocal = subestacaoTela
+    End If
+End Function
+
 Function NormalizarSiglaSubestacao(ByVal subestacao)
 
-    Select Case UCase(Trim(subestacao))
+    subestacao = UCase(Trim(subestacao))
+    If Left(subestacao, 3) = "SE " Then subestacao = Trim(Mid(subestacao, 4))
+
+    Select Case subestacao
         Case "IVP", "IVAIPORA", "IVAIPORÃ"
             NormalizarSiglaSubestacao = "IVP"
 
@@ -785,6 +1120,16 @@ Function NormalizarSiglaSubestacao(ByVal subestacao)
 
         Case "BTA", "BATEIAS"
             NormalizarSiglaSubestacao = "BTA"
+
+        Case "CRN", "CASTRO NORTE"
+            NormalizarSiglaSubestacao = "CRN"
+
+        Case "GUO", "GUARAPUAVA OESTE"
+            NormalizarSiglaSubestacao = "GUO"
+
+        Case "UVN", "UNIÃO DA VITÓRIA NORTE", "UNIÃO DA VITÓRIA", "UNIÃO DE VITÓRIA NORTE", "UNIÃO DE VITÓRIA", _
+             "UNIAO DA VITORIA NORTE", "UNIAO DA VITORIA", "UNIAO DE VITORIA NORTE", "UNIAO DE VITORIA"
+            NormalizarSiglaSubestacao = "UVN"
 
         Case Else
             NormalizarSiglaSubestacao = ""
@@ -855,6 +1200,83 @@ End Function
 ' ============================================================================
 
 Function ObterTagGPEDisjuntor(ByVal numeroDisjuntor, ByVal subestacao)
+
+    ' UVN e IRN nao podem usar os retornos legados de outras SEs.
+    If subestacao = "UVN" Then
+        ObterTagGPEDisjuntor = ""
+        Select Case CStr(numeroDisjuntor)
+            Case "712"
+                ObterTagGPEDisjuntor = "GPE.UVN.UVN.TF_01.DJ712.Measurements.PosicaoDisjuntor"
+            Case "542"
+                ObterTagGPEDisjuntor = "GPE.UVN.UVN.TF_01.DJ542.Measurements.PosicaoDisjuntor"
+        End Select
+        Exit Function
+    End If
+
+    If UCase(subestacao) = "CRN" Then
+        ObterTagGPEDisjuntor = ""
+        Select Case CStr(numeroDisjuntor)
+            Case "712"
+                ObterTagGPEDisjuntor = "GPE.CRN.CRN.TF_01.DJ712.Measurements.PosicaoDisjuntor"
+            Case "542"
+                ObterTagGPEDisjuntor = "GPE.CRN.CRN.TF_01.DJ542.Measurements.PosicaoDisjuntor"
+            Case "742"
+                ObterTagGPEDisjuntor = "GPE.CRN.CRN.TF_02.DJ742.Measurements.PosicaoDisjuntor"
+            Case "582"
+                ObterTagGPEDisjuntor = "GPE.CRN.CRN.TF_02.DJ582.Measurements.PosicaoDisjuntor"
+        End Select
+        Exit Function
+    End If
+
+    If UCase(subestacao) = "GUO" Then
+        ObterTagGPEDisjuntor = ""
+        Select Case CStr(numeroDisjuntor)
+            Case "712"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.TF_01.DJ712.Measurements.PosicaoDisjuntor"
+            Case "722"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.RE_01.DJ722.Measurements.PosicaoDisjuntor"
+            Case "732"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.TF_02.DJ732.Measurements.PosicaoDisjuntor"
+            Case "742"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.LT_ARE_C2.DJ742.Measurements.PosicaoDisjuntor"
+            Case "772"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.TF_03.DJ772.Measurements.PosicaoDisjuntor"
+            Case "512"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.LT_VCA_C2.DJ512.Measurements.PosicaoDisjuntor"
+            Case "522"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.TF_01.DJ522.Measurements.PosicaoDisjuntor"
+            Case "532"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.LT_VCA_C1.DJ532.Measurements.PosicaoDisjuntor"
+            Case "552"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.LT_GVA_C1.DJ552.Measurements.PosicaoDisjuntor"
+            Case "562"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.TF_02.DJ562.Measurements.PosicaoDisjuntor"
+            Case "572"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.LT_GVA_C2.DJ572.Measurements.PosicaoDisjuntor"
+            Case "582"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.LT_SCL.DJ582.Measurements.PosicaoDisjuntor"
+            Case "592"
+                ObterTagGPEDisjuntor = "GPE.GUO.GUO.TF_03.DJ592.Measurements.PosicaoDisjuntor"
+        End Select
+        Exit Function
+    End If
+
+    If UCase(subestacao) = "IRN" Then
+        ObterTagGPEDisjuntor = ""
+        Select Case CStr(numeroDisjuntor)
+            Case "712"
+                ObterTagGPEDisjuntor = "GPE.IRN.IRN.TF_01.DJ712.Measurements.PosicaoDisjuntor"
+            Case "532"
+                ObterTagGPEDisjuntor = "GPE.IRN.IRN.TF_01.DJ532.Measurements.PosicaoDisjuntor"
+            Case "752"
+                ObterTagGPEDisjuntor = "GPE.IRN.IRN.TF_02.DJ752.Measurements.PosicaoDisjuntor"
+            Case "572"
+                ObterTagGPEDisjuntor = "GPE.IRN.IRN.TF_02.DJ572.Measurements.PosicaoDisjuntor"
+            Case "762"
+                ObterTagGPEDisjuntor = "GPE.IRN.IRN.LT_PGR_C2.DJ762.Measurements.PosicaoDisjuntor"
+        End Select
+        Exit Function
+    End If
 
     Select Case CStr(numeroDisjuntor)
         ' 04.01.a | IVP: retorno fixo no codigo atual
@@ -957,16 +1379,11 @@ Function ObterTagGPEDisjuntor(ByVal numeroDisjuntor, ByVal subestacao)
                     "GPE.PGR.PGR.DJC_05.DJ1110.Measurements.PosicaoDisjuntor"
             End If
 
-        ' 04.01.g | IRN/PGR: mesmo numero, selecao pela SE
+        ' 04.01.g | PGR: IRN ja tratado acima
 
         Case "762"
-            If UCase(subestacao) = "IRN" Then
-                ObterTagGPEDisjuntor = _
-                    "GPE.IRN.IRN.LT_PGR_C2.DJ762.Measurements.PosicaoDisjuntor"
-            Else
-                ObterTagGPEDisjuntor = _
-                    "GPE.PGR.PGR.TF_02.DJ762.Measurements.PosicaoDisjuntor"
-            End If
+            ObterTagGPEDisjuntor = _
+                "GPE.PGR.PGR.TF_02.DJ762.Measurements.PosicaoDisjuntor"
 
         ' 04.01.h | LT BTA/PGR: exigir a SE correspondente
 
@@ -1093,10 +1510,48 @@ End Function
 
 
 ' ============================================================================
-' 04.03 | LEITURAS: PSD (PGR) E DIFERENCA ANGULAR (PGR/BTA)
+' 04.03 | LEITURAS: PSD (PGR/UVN/IRN) E DIFERENCA ANGULAR (PGR/BTA)
 ' ============================================================================
 
-Function ObterTagGPEPSD(ByVal numeroTransformador)
+Function ObterTagGPEPSD(ByVal numeroTransformador, ByVal subestacao)
+
+    ObterTagGPEPSD = ""
+    If subestacao = "UVN" Then
+        If CStr(numeroTransformador) = "1" Then
+            ObterTagGPEPSD = "GPE.UVN.UVN.TF_01.SC_UCD_AT.Measurements.SCR_AUX_HB"
+        End If
+        Exit Function
+    End If
+    If subestacao = "CRN" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPEPSD = "GPE.CRN.CRN.TF_01.SC_UCD_AT.Measurements.SCR_AUX_HB"
+            Case "2", "02"
+                ObterTagGPEPSD = "GPE.CRN.CRN.TF_02.SC_UCD_AT.Measurements.SCR_AUX_HB"
+        End Select
+        Exit Function
+    End If
+    If subestacao = "GUO" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPEPSD = "GPE.GUO.GUO.TF_01.SC_UCD_AT.Measurements.SCR_AUX_HB"
+            Case "2", "02"
+                ObterTagGPEPSD = "GPE.GUO.GUO.TF_02.SC_UCD_AT.Measurements.SCR_AUX_HB"
+            Case "3", "03"
+                ObterTagGPEPSD = "GPE.GUO.GUO.TF_03.SC_UCD_AT.Measurements.SCR_AUX_HB"
+        End Select
+        Exit Function
+    End If
+    If subestacao = "IRN" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPEPSD = "GPE.IRN.IRN.TF_01.SC_UCD_AT.Measurements.SCR_AUX_HB"
+            Case "2", "02"
+                ObterTagGPEPSD = "GPE.IRN.IRN.TF_02.SC_UCD_AT.Measurements.SCR_AUX_HB"
+        End Select
+        Exit Function
+    End If
+    If subestacao <> "PGR" Then Exit Function
 
     Select Case CStr(numeroTransformador)
         Case "1"
@@ -1148,8 +1603,7 @@ End Function
 
 
 ' ============================================================================
-' 04.04 | LEITURAS: SE IRN
-' Potencia ativa da LT PGR C1 no terminal IRN.
+' 04.04 | LEITURAS: POTENCIA ATIVA DA LT IRN/PGR E DE TRANSFORMADORES
 ' ============================================================================
 
 Function ObterTagGPEPotenciaAtivaIRN(ByVal circuito)
@@ -1162,10 +1616,67 @@ Function ObterTagGPEPotenciaAtivaIRN(ByVal circuito)
     End If
 End Function
 
+Function ObterTagGPEPotenciaAtivaTransformador(ByVal numeroTransformador, ByVal subestacao)
+    ObterTagGPEPotenciaAtivaTransformador = ""
+
+    If subestacao = "PGR" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.PGR.PGR.TF_01.MED_AT.Measurements.AT_P)"
+            Case "2", "02"
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.PGR.PGR.TF_02.MED_AT.Measurements.AT_P)"
+            Case "3", "03"
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.PGR.PGR.TF_03.MED_AT.Measurements.AT_P)"
+        End Select
+        Exit Function
+    End If
+
+    If subestacao = "GUO" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.GUO.GUO.TF_01.SC_MED_AT.Measurements.SC_MED_AT_P)"
+            Case "2", "02"
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.GUO.GUO.TF_02.SC_MED_AT.Measurements.SC_MED_AT_P)"
+            Case "3", "03"
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.GUO.GUO.TF_03.SC_MED_AT.Measurements.SC_MED_AT_P)"
+        End Select
+        Exit Function
+    End If
+
+    Select Case CStr(numeroTransformador)
+        Case "1", "01"
+            If subestacao = "IRN" Then
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.IRN.IRN.TF_01.SC_MED_AT.Measurements.SC_MED_AT_P)"
+            ElseIf subestacao = "CRN" Then
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.CRN.CRN.TF_01.SC_MED_AT.Measurements.SC_MED_AT_P)"
+            End If
+        Case "2", "02"
+            Select Case subestacao
+                Case "IRN"
+                    ObterTagGPEPotenciaAtivaTransformador = _
+                        "Abs(GPE.IRN.IRN.TF_02.SC_MED_AT.Measurements.SC_MED_AT_P)"
+                Case "CRN"
+                    ObterTagGPEPotenciaAtivaTransformador = _
+                        "Abs(GPE.CRN.CRN.TF_02.SC_MED_AT.Measurements.SC_MED_AT_P)"
+                Case "UVN"
+                    ObterTagGPEPotenciaAtivaTransformador = _
+                        "Abs(GPE.UVN.UVN.TF_02.MED_AT.Measurements.AT_P)"
+            End Select
+    End Select
+End Function
+
 
 ' ============================================================================
 ' 04.05 | LEITURAS COMPARTILHADAS: TENSAO
-' Subgrupos internos: IVP, IRN, PGR, BTA.
+' Subgrupos internos: IVP, IRN, PGR, BTA e UVN.
 ' ============================================================================
 
 Function ObterTagGPE(ByVal equipamento, ByVal local, ByVal valorNominal)
@@ -1250,6 +1761,45 @@ Function ObterTagGPE(ByVal equipamento, ByVal local, ByVal valorNominal)
         Exit Function
     End If
 
+    If InStr(UCase(local), "CASTRO NORTE") > 0 Or UCase(Trim(local)) = "SE CRN" Then
+        Select Case UCase(Trim(equipamento))
+            Case "BARRA BR07BA"
+                ObterTagGPE = "GPE.CRN.CRN.BR07BA.Terminal1.V_FB"
+
+            Case "BARRA BR07BB"
+                ObterTagGPE = "GPE.CRN.CRN.BR07BB.Terminal1.V_FB"
+
+            Case Else
+                ObterTagGPE = ""
+        End Select
+        Exit Function
+    End If
+
+    If NormalizarSiglaSubestacao(local) = "GUO" Then
+        Select Case UCase(Trim(equipamento))
+            Case "BARRA BR07BA"
+                ObterTagGPE = "GPE.GUO.GUO.BR07BA.Terminal1.V_FB"
+            Case "BARRA BR07BB"
+                ObterTagGPE = "GPE.GUO.GUO.BR07BB.Terminal1.V_FB"
+            Case Else
+                ObterTagGPE = ""
+        End Select
+        Exit Function
+    End If
+
+    If NormalizarSiglaSubestacao(local) = "UVN" Then
+        If UCase(Replace(Trim(valorNominal), " ", "")) = "230KV" Then
+            Select Case UCase(Trim(equipamento))
+                Case "BARRA BR07BA"
+                    ObterTagGPE = "GPE.UVN.UVN.BR07BA.Terminal1.V_FBC"
+                    Exit Function
+                Case "BARRA BR07BB"
+                    ObterTagGPE = "GPE.UVN.UVN.BR07BB.Terminal1.V_FBC"
+                    Exit Function
+            End Select
+        End If
+    End If
+
     ObterTagGPE = ""
 End Function
 
@@ -1262,7 +1812,7 @@ End Function
 Function ObterTagCLCN1(ByVal local, ByVal equipamento)
 
     ' ------------------------------------------------------------------------
-    ' 04.06 | N-1: ordem de reconhecimento IVP -> IRN -> PGR
+    ' 04.06 | N-1: ordem de reconhecimento IVP -> IRN -> PGR -> UVN
     ' ------------------------------------------------------------------------
     If InStr(UCase(local), "IVAIPOR") > 0 Then
         ObterTagCLCN1 = "CLC.IVP.CLC.IVP.N1.BR10.N1_Atendido"
@@ -1270,6 +1820,13 @@ Function ObterTagCLCN1(ByVal local, ByVal equipamento)
     ElseIf InStr(UCase(local), "IRATI NORTE") > 0 Or _
            InStr(UCase(local), "SE IRN") > 0 Then
         ObterTagCLCN1 = "CLC.IRN.CLC.IRN.N1.BR07.N1_Atendido"
+
+    ElseIf InStr(UCase(local), "CASTRO NORTE") > 0 Or _
+           InStr(UCase(local), "SE CRN") > 0 Then
+        ObterTagCLCN1 = "CLC.CRN.CLC.CRN.N1.BR07.N1_Atendido"
+
+    ElseIf NormalizarSiglaSubestacao(local) = "GUO" Then
+        ObterTagCLCN1 = "CLC.GUO.CLC.GUO.N1.BR07.N1_Atendido"
 
     ElseIf InStr(UCase(local), "PONTA GROSSA") > 0 Or _
            InStr(UCase(local), "SE PGR") > 0 Then
@@ -1284,9 +1841,70 @@ Function ObterTagCLCN1(ByVal local, ByVal equipamento)
                 ObterTagCLCN1 = ""
         End Select
 
+    ElseIf NormalizarSiglaSubestacao(local) = "UVN" And _
+           UCase(Trim(equipamento)) = "BARRA BR07BA" Then
+        ObterTagCLCN1 = "CLC.UVN.CLC.UVN.N1.BR07.N1_Atendido"
+
     Else
         ObterTagCLCN1 = ""
     End If
+End Function
+
+
+' ============================================================================
+' 04.07 | LEITURAS: POSICAO DE TAP DOS TRANSFORMADORES
+' ============================================================================
+
+Function ObterTagGPETAP(ByVal numeroTransformador, ByVal subestacao)
+    ObterTagGPETAP = ""
+    If subestacao = "UVN" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPETAP = "GPE.UVN.UVN.TF_01.SC_TAP.Measurements.SC_TAP_TAP_FB"
+            Case "2", "02"
+                ObterTagGPETAP = "GPE.UVN.UVN.TF_02.SC_TAP.Measurements.SC_TAP_TAP_FB"
+        End Select
+        Exit Function
+    End If
+    If subestacao = "CRN" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPETAP = "GPE.CRN.CRN.TF_01.SC_TAP.Measurements.SC_TAP_TAP_FB"
+            Case "2", "02"
+                ObterTagGPETAP = "GPE.CRN.CRN.TF_02.SC_TAP.Measurements.SC_TAP_TAP_FB"
+        End Select
+        Exit Function
+    End If
+    If subestacao = "GUO" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPETAP = "GPE.GUO.GUO.TF_01.SC_TAP.Measurements.SC_TAP_TAP_FB"
+            Case "2", "02"
+                ObterTagGPETAP = "GPE.GUO.GUO.TF_02.SC_TAP.Measurements.SC_TAP_TAP_FB"
+            Case "3", "03"
+                ObterTagGPETAP = "GPE.GUO.GUO.TF_03.SC_TAP.Measurements.SC_TAP_TAP_FB"
+        End Select
+        Exit Function
+    End If
+    If subestacao = "IRN" Then
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPETAP = "GPE.IRN.IRN.TF_01.SC_TAP.Measurements.SC_TAP_TAP_FB"
+            Case "2", "02"
+                ObterTagGPETAP = "GPE.IRN.IRN.TF_02.SC_TAP.Measurements.SC_TAP_TAP_FB"
+        End Select
+        Exit Function
+    End If
+    If subestacao <> "PGR" Then Exit Function
+
+    Select Case CStr(numeroTransformador)
+        Case "1", "01"
+            ObterTagGPETAP = "GPE.PGR.PGR.TF_01.SC_TAP.Measurements.SC_TAP_TAP_FB"
+        Case "2", "02"
+            ObterTagGPETAP = "GPE.PGR.PGR.TF_02.SC_TAP.Measurements.SC_TAP_TAP_FB"
+        Case "3", "03"
+            ObterTagGPETAP = "GPE.PGR.PGR.TF_03.SC_TAP.Measurements.SC_TAP_TAP_FB"
+    End Select
 End Function
 
 
@@ -1541,5 +2159,5 @@ End Class
 ' O trecho original terminava em Sub Vazia(), sem End Sub.
 ' ============================================================================
 
-Sub Vazia()	
+Sub Vazia()
 End Sub
