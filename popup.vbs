@@ -29,7 +29,8 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
 ' 1. Localize a regra no bloco 02, pela ordem abaixo:
 '    02.01 abrir/fechar disjuntor; 02.02 sistema completo/N-1;
 '    02.03 potencia IRN/PGR C1; 02.04 potencia IVP/PGR e BTA/PGR;
-'    02.05 diferenca angular; 02.06 religamento tripolar;
+'    02.05 diferenca angular; 02.06 religamento tripolar (02.06.b LTs
+'    UVN/SMS e ARE/UVN; 02.06.c fluxo LT ARE/GUO C1);
 '    02.07 PSD dos transformadores; 02.08 faixa e igualdade de TAP;
 '    02.09 comparacao numerica generica.
 ' 2. Para aceitar outra redacao da mesma instrucao, ajuste o padrao de
@@ -566,7 +567,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal docIdPowerDoc, ByVal subestacaoTela
         "^\s*(?:(?:solicitar\s+para\s+COPEL\s+GET)\s+)?" & _
         "(fechar|abrir)\s+(?:o\s+)?disjuntor\s+([A-Za-z0-9_-]+)" & _
         "(?:\s+(?:na|da|em)\s+(?:SE\s+)?" & _
-        "(IVP|PGR|PGS|SMS|IRN|BTA|CRN|GUO|BATEIAS|IVAIPOR[AÃ]|PONTA\s+GROSSA|IRATI\s+NORTE|CASTRO\s+NORTE|GUARAPUAVA\s+OESTE|" & _
+        "(IVP|PGR|PGS|SMS|IRN|BTA|CRN|GUO|AREIA|ARE|BATEIAS|IVAIPOR[AÃ]|PONTA\s+GROSSA|IRATI\s+NORTE|CASTRO\s+NORTE|GUARAPUAVA\s+OESTE|" & _
         "UVN|UNI[ÃA]O\s+(?:DA|DE)\s+VIT[ÓO]RIA(?:\s+NORTE)?)\b)?" _
     )
 
@@ -616,7 +617,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal docIdPowerDoc, ByVal subestacaoTela
     ' ------------------------------------------------------------------------
     Set re = NovoRegExp( _
         "\bsistema\s+completo\b.*?\bN-?1\b.*?" & _
-        "\b(?:barra|barramento)\s+(BR(?:10|07)B[AB])\b.*?" & _
+        "\b(?:barra|barramento)\s+(BR(?:10|07)B[ABPT])\b.*?" & _
         "\bSE\s+(.+)$" _
     )
 
@@ -635,7 +636,8 @@ Function ExtrairInstrucao(ByVal frase, ByVal docIdPowerDoc, ByVal subestacaoTela
         info("referencia_estado") = "N-1 atendido"
         info("tag_gpe") = ObterTagCLCN1( _
             info("local"), _
-            info("equipamento") _
+            info("equipamento"), _
+            NovoRegExp("\(\s*LT\s+e\s+TR\s*\)|\(\s*de\s+TR\s*\)").Test(texto) _
         )
 
         If info("tag_gpe") <> "" Then
@@ -757,6 +759,56 @@ Function ExtrairInstrucao(ByVal frase, ByVal docIdPowerDoc, ByVal subestacaoTela
         info("referencia_valor") = "1"
         info("referencia_estado") = "Habilitado"
         info("tag_gpe") = ObterTagGPEReligamentoTripolar(circuito, linhaBTA)
+
+        Set ExtrairInstrucao = info
+        Exit Function
+    End If
+
+    ' ------------------------------------------------------------------------
+    ' 02.06.b | REGRA 6B: religamento tripolar nas LTs UVN/SMS e ARE/UVN
+    ' ------------------------------------------------------------------------
+    Set re = NovoRegExp( _
+        "\bhabilitar\s+o\s+religamento\s+tripolar\b.*?" & _
+        "\bLT\s+(UVN[\s/–-]+SMS|SMS[\s/–-]+UVN|ARE[\s/–-]+UVN|UVN[\s/–-]+ARE)\b" _
+    )
+
+    Set correspondencias = re.Execute(texto)
+
+    If correspondencias.Count > 0 Then
+        linha = correspondencias(0).SubMatches(0)
+
+        info("tipo") = "VERIFICACAO_DE_ESTADO"
+        info("medida") = "Religamento tripolar"
+        info("equipamento") = "LT " & linha
+        info("operador") = "="
+        info("operador_check") = 3
+        info("referencia_valor") = "1"
+        info("referencia_estado") = "Habilitado"
+        info("tag_gpe") = ObterTagGPEReligamentoTripolarUVN(linha)
+
+        Set ExtrairInstrucao = info
+        Exit Function
+    End If
+
+    ' ------------------------------------------------------------------------
+    ' 02.06.c | REGRA 6C: potencia ativa da LT ARE/GUO C1 (medida nas duas pontas)
+    ' ------------------------------------------------------------------------
+    Set re = NovoRegExp( _
+        "\bfluxo\s+de\s+pot.ncia\s+ativa\b.*?" & _
+        "\bLT\s+(?:ARE[\s/–-]+GUO|GUO[\s/–-]+ARE)\s+C1\b" _
+    )
+
+    Set correspondencias = re.Execute(texto)
+
+    If correspondencias.Count > 0 Then
+        info("tipo") = "VERIFICACAO_POTENCIA_MULTI"
+        info("medida") = "Potencia ativa"
+        info("equipamento") = "LT ARE/GUO C1"
+        DefinirCriterioPotenciaAtiva info
+        info("tag_gpe") = _
+            "Abs(GPE.ARE.ARE.LT_GUO_C1.SC_MED.Measurements.P)" & _
+            " And " & _
+            "Abs(GPE.GUO.GUO.LT_ARE_C1.SC_MED.Measurements.SC_MED_P)"
 
         Set ExtrairInstrucao = info
         Exit Function
@@ -1127,6 +1179,9 @@ Function NormalizarSiglaSubestacao(ByVal subestacao)
         Case "GUO", "GUARAPUAVA OESTE"
             NormalizarSiglaSubestacao = "GUO"
 
+        Case "ARE", "AREIA"
+            NormalizarSiglaSubestacao = "ARE"
+
         Case "UVN", "UNIÃO DA VITÓRIA NORTE", "UNIÃO DA VITÓRIA", "UNIÃO DE VITÓRIA NORTE", "UNIÃO DE VITÓRIA", _
              "UNIAO DA VITORIA NORTE", "UNIAO DA VITORIA", "UNIAO DE VITORIA NORTE", "UNIAO DE VITORIA"
             NormalizarSiglaSubestacao = "UVN"
@@ -1209,6 +1264,25 @@ Function ObterTagGPEDisjuntor(ByVal numeroDisjuntor, ByVal subestacao)
                 ObterTagGPEDisjuntor = "GPE.UVN.UVN.TF_01.DJ712.Measurements.PosicaoDisjuntor"
             Case "542"
                 ObterTagGPEDisjuntor = "GPE.UVN.UVN.TF_01.DJ542.Measurements.PosicaoDisjuntor"
+            Case "752"
+                ObterTagGPEDisjuntor = "GPE.UVN.UVN.TF_02.DJ752.Measurements.PosicaoDisjuntor"
+            Case "582"
+                ObterTagGPEDisjuntor = "GPE.UVN.UVN.TF_02.DJ582.Measurements.PosicaoDisjuntor"
+            Case "722"
+                ObterTagGPEDisjuntor = "GPE.UVN.UVN.LT_ARE.DJ722.Measurements.PosicaoDisjuntor"
+            Case "762"
+                ObterTagGPEDisjuntor = "GPE.UVN.UVN.LT_SMS.DJ762.Measurements.PosicaoDisjuntor"
+        End Select
+        Exit Function
+    End If
+
+    If subestacao = "ARE" Then
+        ObterTagGPEDisjuntor = ""
+        Select Case CStr(numeroDisjuntor)
+            Case "832"
+                ObterTagGPEDisjuntor = "GPE.ARE.ARE.LT_UVN.DJ832.Measurements.PosicaoDisjuntor"
+            Case "812"
+                ObterTagGPEDisjuntor = "GPE.ARE.ARE.LT_GUO_C2.DJ812.Measurements.PosicaoDisjuntor"
         End Select
         Exit Function
     End If
@@ -1340,6 +1414,12 @@ Function ObterTagGPEDisjuntor(ByVal numeroDisjuntor, ByVal subestacao)
         Case "52-126"
             ObterTagGPEDisjuntor = _
                 "GPE.SMS.SMS.LT_PGR.DJ52_126.Measurements.PosicaoDisjuntor"
+
+        Case "52-120"
+            If subestacao = "SMS" Then
+                ObterTagGPEDisjuntor = _
+                    "GPE.SMS.SMS.LT_UVN.DJ52_120.Measurements.PosicaoDisjuntor"
+            End If
 
         ' 04.01.f | IVP/PGR: mesmo numero, selecao pela SE
 
@@ -1508,6 +1588,26 @@ Function ObterTagGPEReligamentoTripolar(ByVal circuito, ByVal linhaBTA)
     End Select
 End Function
 
+Function ObterTagGPEReligamentoTripolarUVN(ByVal linha)
+    Dim chave
+    chave = UCase(Replace(Replace(Replace(Replace(linha, " ", ""), "/", ""), "–", ""), "-", ""))
+
+    Select Case chave
+        Case "UVNSMS", "SMSUVN"
+            ObterTagGPEReligamentoTripolarUVN = _
+                "GPE.SMS.SMS.LT_UVN.PT_UCD.Protections.[79].Measurements.HB" & _
+                " And " & _
+                "GPE.UVN.UVN.LT_SMS.PT_UCD.Protections.[79].Measurements.HB"
+        Case "AREUVN", "UVNARE"
+            ObterTagGPEReligamentoTripolarUVN = _
+                "GPE.UVN.UVN.LT_ARE.PT_UCD.Protections.[79].Measurements.HB" & _
+                " And " & _
+                "GPE.ARE.ARE.LT_UVN.PT_UCD.Protections.[79].Measurements.HB"
+        Case Else
+            ObterTagGPEReligamentoTripolarUVN = ""
+    End Select
+End Function
+
 
 ' ============================================================================
 ' 04.03 | LEITURAS: PSD (PGR/UVN/IRN) E DIFERENCA ANGULAR (PGR/BTA)
@@ -1517,9 +1617,12 @@ Function ObterTagGPEPSD(ByVal numeroTransformador, ByVal subestacao)
 
     ObterTagGPEPSD = ""
     If subestacao = "UVN" Then
-        If CStr(numeroTransformador) = "1" Then
-            ObterTagGPEPSD = "GPE.UVN.UVN.TF_01.SC_UCD_AT.Measurements.SCR_AUX_HB"
-        End If
+        Select Case CStr(numeroTransformador)
+            Case "1", "01"
+                ObterTagGPEPSD = "GPE.UVN.UVN.TF_01.SC_UCD_AT.Measurements.SCR_AUX_HB"
+            Case "2", "02"
+                ObterTagGPEPSD = "GPE.UVN.UVN.TF_02.SC_UCD_AT.Measurements.SCR_AUX_HB"
+        End Select
         Exit Function
     End If
     If subestacao = "CRN" Then
@@ -1657,6 +1760,9 @@ Function ObterTagGPEPotenciaAtivaTransformador(ByVal numeroTransformador, ByVal 
             ElseIf subestacao = "CRN" Then
                 ObterTagGPEPotenciaAtivaTransformador = _
                     "Abs(GPE.CRN.CRN.TF_01.SC_MED_AT.Measurements.SC_MED_AT_P)"
+            ElseIf subestacao = "UVN" Then
+                ObterTagGPEPotenciaAtivaTransformador = _
+                    "Abs(GPE.UVN.UVN.TF_01.MED_AT.Measurements.AT_P)"
             End If
         Case "2", "02"
             Select Case subestacao
@@ -1787,6 +1893,19 @@ Function ObterTagGPE(ByVal equipamento, ByVal local, ByVal valorNominal)
         Exit Function
     End If
 
+    If NormalizarSiglaSubestacao(local) = "ARE" Then
+        If UCase(Replace(Trim(valorNominal), " ", "")) = "230KV" Then
+            Select Case UCase(Trim(equipamento))
+                Case "BARRA BR07BP"
+                    ObterTagGPE = "GPE.ARE.ARE.BR07BP.Terminal1.V_FBC"
+                    Exit Function
+                Case "BARRA BR07BPT"
+                    ObterTagGPE = "GPE.ARE.ARE.BR07BPT.Terminal1.V_FBC"
+                    Exit Function
+            End Select
+        End If
+    End If
+
     If NormalizarSiglaSubestacao(local) = "UVN" Then
         If UCase(Replace(Trim(valorNominal), " ", "")) = "230KV" Then
             Select Case UCase(Trim(equipamento))
@@ -1809,7 +1928,7 @@ End Function
 ' Reconhecimento da subestacao preservado; em PGR, selecionar BR07/BR10.
 ' ============================================================================
 
-Function ObterTagCLCN1(ByVal local, ByVal equipamento)
+Function ObterTagCLCN1(ByVal local, ByVal equipamento, ByVal incluiTrafos)
 
     ' ------------------------------------------------------------------------
     ' 04.06 | N-1: ordem de reconhecimento IVP -> IRN -> PGR -> UVN
@@ -1826,24 +1945,61 @@ Function ObterTagCLCN1(ByVal local, ByVal equipamento)
         ObterTagCLCN1 = "CLC.CRN.CLC.CRN.N1.BR07.N1_Atendido"
 
     ElseIf NormalizarSiglaSubestacao(local) = "GUO" Then
-        ObterTagCLCN1 = "CLC.GUO.CLC.GUO.N1.BR07.N1_Atendido"
+        ' Em GUO os sufixos nao seguem o padrao de UVN: "(LT)" usa _Trafos
+        ' e "(LT e TR)" usa _LTs.
+        If incluiTrafos Then
+            ObterTagCLCN1 = "CLC.GUO.CLC.GUO.N1.BR07.N1_Atendido_LTs"
+        Else
+            ObterTagCLCN1 = "CLC.GUO.CLC.GUO.N1.BR07.N1_Atendido_Trafos"
+        End If
 
     ElseIf InStr(UCase(local), "PONTA GROSSA") > 0 Or _
            InStr(UCase(local), "SE PGR") > 0 Then
+        ' "(LT)" usa _Trafos e "(LT e TR)" usa _LTs.
         Select Case UCase(Trim(equipamento))
             Case "BARRA BR07BA", "BARRA BR07BB"
-                ObterTagCLCN1 = "CLC.PGR.CLC.PGR.N1.BR07.N1_Atendido"
+                If incluiTrafos Then
+                    ObterTagCLCN1 = "CLC.PGR.CLC.PGR.N1.BR07.N1_Atendido_LTs"
+                Else
+                    ObterTagCLCN1 = "CLC.PGR.CLC.PGR.N1.BR07.N1_Atendido_Trafos"
+                End If
 
             Case "BARRA BR10BA", "BARRA BR10BB"
-                ObterTagCLCN1 = "CLC.PGR.CLC.PGR.N1.BR10.N1_Atendido"
+                If incluiTrafos Then
+                    ObterTagCLCN1 = "CLC.PGR.CLC.PGR.N1.BR10.N1_Atendido_LTs"
+                Else
+                    ObterTagCLCN1 = "CLC.PGR.CLC.PGR.N1.BR10.N1_Atendido_Trafos"
+                End If
 
             Case Else
                 ObterTagCLCN1 = ""
         End Select
 
-    ElseIf NormalizarSiglaSubestacao(local) = "UVN" And _
-           UCase(Trim(equipamento)) = "BARRA BR07BA" Then
-        ObterTagCLCN1 = "CLC.UVN.CLC.UVN.N1.BR07.N1_Atendido"
+    ElseIf NormalizarSiglaSubestacao(local) = "ARE" Then
+        Select Case UCase(Trim(equipamento))
+            Case "BARRA BR07BP", "BARRA BR07BT"
+                ' "(LT)" usa _Trafos e "(LT e TR)" usa _LTs.
+                If incluiTrafos Then
+                    ObterTagCLCN1 = "CLC.ARE.CLC.ARE.N1.BR07.N1_Atendido_LTs"
+                Else
+                    ObterTagCLCN1 = "CLC.ARE.CLC.ARE.N1.BR07.N1_Atendido_Trafos"
+                End If
+            Case Else
+                ObterTagCLCN1 = ""
+        End Select
+
+    ElseIf NormalizarSiglaSubestacao(local) = "UVN" Then
+        Select Case UCase(Trim(equipamento))
+            Case "BARRA BR07BA", "BARRA BR07BB"
+                ' "(LT)" usa _Trafos e "(LT e TR)" usa _LTs.
+                If incluiTrafos Then
+                    ObterTagCLCN1 = "CLC.UVN.CLC.UVN.N1.BR07.N1_Atendido_LTs"
+                Else
+                    ObterTagCLCN1 = "CLC.UVN.CLC.UVN.N1.BR07.N1_Atendido_Trafos"
+                End If
+            Case Else
+                ObterTagCLCN1 = ""
+        End Select
 
     Else
         ObterTagCLCN1 = ""
