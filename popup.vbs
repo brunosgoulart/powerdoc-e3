@@ -320,13 +320,15 @@ Sub xc_PowerDoc_OnF_B_ConfigChanged()
         textoAutonomia.Value = mensagemInspecao
         textoAutonomia.TextColor = corInspecao
     ElseIf comparacoesAutonomia <> "" Then
-        condicaoAutonomia = qualidadesAutonomia & " And " & comparacoesAutonomia
-        textoAutonomia.Links.CreateLink "Value", _
-            "IIf(" & condicaoAutonomia & _
-            ", """ & mensagemRecompor & """, """ & mensagemDisponibilizar & """)", 0
+        ' Qualidade ruim em algum ponto: nao concluir apto/nao apto.
+        condicaoAutonomia = "IIf((" & qualidadesAutonomia & "), IIf(" & comparacoesAutonomia & _
+            ", """ & mensagemRecompor & """, """ & mensagemDisponibilizar & """), """ & _
+            mensagemInspecao & """)"
+        textoAutonomia.Links.CreateLink "Value", condicaoAutonomia, 0
         textoAutonomia.Links.CreateLink "TextColor", _
-            "IIf(" & condicaoAutonomia & ", " & CStr(corRecompor) & _
-            ", " & CStr(corDisponibilizar) & ")", 0
+            "IIf((" & qualidadesAutonomia & "), IIf(" & comparacoesAutonomia & ", " & _
+            CStr(corRecompor) & ", " & CStr(corDisponibilizar) & "), " & _
+            CStr(corInspecao) & ")", 0
     End If
 
     ' ------------------------------------------------------------------------
