@@ -619,7 +619,7 @@ Function ExtrairInstrucao(ByVal frase, ByVal docIdPowerDoc, ByVal subestacaoTela
     ' ------------------------------------------------------------------------
     Set re = NovoRegExp( _
         "\bsistema\s+completo\b.*?\bN-?1\b.*?" & _
-        "\b(?:barra|barramento)\s+(BR(?:10|07)B[ABPT])\b.*?" & _
+        "\b(?:barra|barramento)\s+(BR(?:10|07)B(?:PT|[ABPT]))\b.*?" & _
         "\bSE\s+(.+)$" _
     )
 
@@ -639,7 +639,8 @@ Function ExtrairInstrucao(ByVal frase, ByVal docIdPowerDoc, ByVal subestacaoTela
         info("tag_gpe") = ObterTagCLCN1( _
             info("local"), _
             info("equipamento"), _
-            NovoRegExp("\(\s*LT\s+e\s+TR\s*\)|\(\s*de\s+TR\s*\)").Test(texto) _
+            NovoRegExp("\(\s*LT\s+e\s+TR\s*\)|\(\s*de\s+TR\s*\)").Test(texto), _
+            NovoRegExp("\bLT\s+ou\s+TR\b").Test(texto) _
         )
 
         If info("tag_gpe") <> "" Then
@@ -1901,7 +1902,7 @@ Function ObterTagGPE(ByVal equipamento, ByVal local, ByVal valorNominal)
                 Case "BARRA BR07BP"
                     ObterTagGPE = "GPE.ARE.ARE.BR07BP.Terminal1.V_FBC"
                     Exit Function
-                Case "BARRA BR07BPT"
+                Case "BARRA BR07BPT", "BARRA BR07BT"
                     ObterTagGPE = "GPE.ARE.ARE.BR07BPT.Terminal1.V_FBC"
                     Exit Function
             End Select
@@ -1930,7 +1931,7 @@ End Function
 ' Reconhecimento da subestacao preservado; em PGR, selecionar BR07/BR10.
 ' ============================================================================
 
-Function ObterTagCLCN1(ByVal local, ByVal equipamento, ByVal incluiTrafos)
+Function ObterTagCLCN1(ByVal local, ByVal equipamento, ByVal incluiTrafos, ByVal ltOuTr)
 
     ' ------------------------------------------------------------------------
     ' 04.06 | N-1: ordem de reconhecimento IVP -> IRN -> PGR -> UVN
@@ -1944,7 +1945,8 @@ Function ObterTagCLCN1(ByVal local, ByVal equipamento, ByVal incluiTrafos)
 
     ElseIf InStr(UCase(local), "CASTRO NORTE") > 0 Or _
            InStr(UCase(local), "SE CRN") > 0 Then
-        ObterTagCLCN1 = "CLC.CRN.CLC.CRN.N1.BR07.N1_Atendido"
+        ' CRN nao possui N-1 de LTs; usa sempre _Trafos.
+        ObterTagCLCN1 = "CLC.CRN.CLC.CRN.N1.BR07.N1_Atendido_Trafos"
 
     ElseIf NormalizarSiglaSubestacao(local) = "GUO" Then
         ' Em GUO os sufixos nao seguem o padrao de UVN: "(LT)" usa _Trafos
@@ -1979,12 +1981,12 @@ Function ObterTagCLCN1(ByVal local, ByVal equipamento, ByVal incluiTrafos)
 
     ElseIf NormalizarSiglaSubestacao(local) = "ARE" Then
         Select Case UCase(Trim(equipamento))
-            Case "BARRA BR07BP", "BARRA BR07BT"
-                ' "(LT)" usa _Trafos e "(LT e TR)" usa _LTs.
-                If incluiTrafos Then
-                    ObterTagCLCN1 = "CLC.ARE.CLC.ARE.N1.BR07.N1_Atendido_LTs"
-                Else
+            Case "BARRA BR07BP", "BARRA BR07BPT", "BARRA BR07BT"
+                ' Em ARE, "LT ou TR" usa _Trafos; caso contrario, _LTs.
+                If ltOuTr Then
                     ObterTagCLCN1 = "CLC.ARE.CLC.ARE.N1.BR07.N1_Atendido_Trafos"
+                Else
+                    ObterTagCLCN1 = "CLC.ARE.CLC.ARE.N1.BR07.N1_Atendido_LTs"
                 End If
             Case Else
                 ObterTagCLCN1 = ""
